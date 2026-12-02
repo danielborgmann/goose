@@ -847,6 +847,8 @@ inline Node *Optimizer::TryInline(Call *c) {
     if (!caninline || !c->spec || c->builtin >= 0 || !c->dispatch.empty()) return nullptr;
     auto K = c->spec;
     if (K->sf->par) return nullptr;  // The call forks (par_for.h).
+    // An extern taking a callback: C calls it (extern_callback.h).
+    if (K->sf->cbwrapper || (curspec && curspec->sf->cbwrapper)) return nullptr;
     auto &info = inlineinfo[K];
     if (!K->live || !K->body) return nullptr;
     auto ncuhere = loopdepth > 0 && !colddepth ? ncu * LOOPNCU : ncu;

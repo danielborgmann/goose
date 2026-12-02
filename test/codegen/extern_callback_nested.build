@@ -1,0 +1,2 @@
+// The sidecar of extern_callback_nested.goose: the C of extern_callback.goose.
+c_headers = ["extern_callback.h"];

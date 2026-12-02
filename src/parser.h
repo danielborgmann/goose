@@ -302,6 +302,7 @@ struct Parser {
     }
 
     #include "par_for_parse.h"
+    #include "extern_callback_parse.h"
 
     // `inline` is a keyword only before a function declaration (§7.13): it
     // stays a name everywhere else.
@@ -980,6 +981,10 @@ struct Parser {
         // A block's member leaves its errors to the block (ParseExternBlock).
         if (nested || inblock) header(nullptr);
         else ParseMembers(sf->brokensig, -1, startp, [&](Ast::DeclMark &kept) { header(&kept); });
+        // An extern taking a callback (FastGoose, tools/extern_callbacks.md).
+        if (sf->isextern && !sf->brokensig && sf->generics.size() == 1 && sf->generics[0].bound &&
+            sf->generics[0].bound->kind == TY_FN)
+            ExternCallbackLower(sf, string_view(startp, lex.attr.data() - startp));
         if (!sf->isextern && !sf->brokensig) {
             if (sf->isexport && sf->cname.empty()) sf->cname = string(sf->name);
             // The enclosing function returns when the body ends, on the

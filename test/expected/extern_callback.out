@@ -1,0 +1,9 @@
+before 4 -> 40
+main local 42 40 6 3
+item 0 0.0
+item 1 0.5
+item 2 1.0
+item 3 1.5
+tick 1
+tick 2
+tick 3

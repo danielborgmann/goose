@@ -3948,6 +3948,12 @@ inline void TypeCheck::CheckReturn(Return *r) {
             if (scopes[i].kind == SK_DEFER) leavesdefer = true;
     if (deferbodies && leavesdefer) Error(r, "return cannot leave a defer body (§6.6)");
     ParReturn(r, tf);
+    // C called the callback: no return reaches past its extern call
+    // (FastGoose, tools/extern_callbacks.md).
+    for (auto i = tf + 1; i < (int)frames.size(); i++)
+        if (frames[i].sf && frames[i].sf->cbwrapper)
+            Error(r, cat("a return cannot leave a callback that C calls: extern fn ",
+                         frames[i].sf->name, " would return through C (tools/extern_callbacks.md)"));
     auto tspec = frames[tf].spec;
     r->target = frames[tf].sf;
     r->targetspec = tspec;

@@ -250,6 +250,34 @@ copy, and for bools and enums the check of its bits.
 
 The design notes are [tools/par_for.md](tools/par_for.md) and [tools/racy_views.md](tools/racy_views.md).
 
+## Callbacks from C: an `extern fn` taking a block (this fork's, not upstream's)
+
+C that Goose calls may call a Goose block back before it returns, as a JIT's
+code calls the natives it needs or a sort calls its comparator. The extern
+declares the block's type as its one type parameter:
+
+```goose
+extern fn each_sum<F: fn(i64, f64) -> i64>(n: i64) -> i64;
+
+let r = each_sum(4) { i, x => vm.log.push(str(i, " ", x)); i };
+```
+
+C gets two more arguments, the function to call and the environment to call
+it with, and calls `((int64_t (*)(void *, int64_t, double))fn)(env, i, x)` as
+often as it likes before it returns. The block is an ordinary function value
+(§7.6): it reaches the caller's locals by reference, may allocate, grow and
+call back into the same extern, and the call is checked as if the extern
+called the block any number of times while it runs. So the §5 rules hold
+across it: a view the extern reads, into an array the block may shrink, is
+refused at the call. The block's parameters and result are scalars, and a
+`return` in it cannot leave through C.
+
+A call costs C one indirect call, and the extern call one link in a
+thread-local chain of the environments in use, which each call checks: a block
+C keeps after its extern call returned, or calls from another thread, stops
+the program. Externs without a block are unchanged. The design note is
+[tools/extern_callbacks.md](tools/extern_callbacks.md).
+
 ## Other additions
 
 | | |

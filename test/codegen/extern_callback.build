@@ -1,0 +1,2 @@
+// The sidecar of extern_callback.goose: C that calls the callbacks.
+c_headers = ["extern_callback.h"];

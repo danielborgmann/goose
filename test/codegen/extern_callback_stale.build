@@ -1,0 +1,2 @@
+// The sidecar of extern_callback_stale.goose: C that keeps a callback.
+c_headers = ["extern_callback_stale.h"];

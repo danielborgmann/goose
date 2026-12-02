@@ -94,6 +94,8 @@ inline void CodeGen::EmitCallInto(Call *c, vector<Dst> &dsts) {
 // point may take (SFunction::takesloc); a fixed result lands in a
 // temporary like any other C value.
 inline vector<string> CodeGen::EmitExternCall(Call *c, FnSpec *sp) {
+    // An extern taking a callback's stand-ins (extern_callback.h).
+    if (vector<string> r; EmitCbStandIn(sp, r)) return r;
     if (std::find(usedexterns.begin(), usedexterns.end(), sp) == usedexterns.end())
         usedexterns.push_back(sp);
     auto callee = sp->sf->dylib.empty() ? sp->sf->cname : DlCall(sp);
@@ -115,6 +117,7 @@ inline vector<string> CodeGen::EmitExternCall(Call *c, FnSpec *sp) {
         if (HoldsFatRef(pt)) grows = true;
     }
     if (sp->sf->takesloc) Append(argstr, an.empty() ? "" : ", ", CallerLoc(c->line));
+    if (sp->sf->cbrole == CB_EXTERN) Append(argstr, an.empty() ? "" : ", ", CbArgs());
     if (grows) MarkFlush();
     vector<string> rets;
     if (sp->rets.empty()) {
@@ -151,7 +154,10 @@ inline string CodeGen::ExternProto(FnSpec *sp) {
         Append(params, CT(sp->argtypes[i]), " a", i);
         Append(args, "a", i);
     }
-    if (sp->argtypes.empty()) s += "void", params = "void";
+    // An extern taking a callback (extern_callback.h): the thunk and its
+    // environment.
+    if (sp->sf->cbrole == CB_EXTERN) Append(s, sp->argtypes.empty() ? "" : ", ", "void *, void *");
+    else if (sp->argtypes.empty()) s += "void", params = "void";
     s += ");\n";
     if (dynamic)
         Append(s, "static GS_DL_CALL ", ret, " ", DlCall(sp), "(", params, ") { ",
@@ -634,7 +640,10 @@ inline void CodeGen::EmitSpecInvoke(FnSpec *sp, const string &callee, vector<str
     auto argstr = JoinArgs(args);
     auto reach = SyncReach(sp, args, an);
     MarkFlush(reach);
-    if (ki.cret >= 0) {
+    if (cbpending) {
+        // A callback C calls (extern_callback.h).
+        EmitCbSite(sp, args, ln, retout, declret);
+    } else if (ki.cret >= 0) {
         if (declret) {
             retout = T();
             L(CT(sp->rets[ki.cret]), " ", retout, " = ", callee, "(", argstr, ");");

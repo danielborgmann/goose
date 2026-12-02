@@ -5,6 +5,10 @@
 
 namespace goose {
 
+// What a function is in an extern taking a callback's lowering (FastGoose,
+// tools/extern_callbacks.md; SFunction::cbrole).
+enum { CB_EXTERN = 1, CB_ONCE, CB_LOOP, CB_ARG };
+
 struct Node;
 struct Block;
 struct Break;
@@ -1563,7 +1567,14 @@ struct SFunction {
     // `extern pure fn` (FastGoose, tools/par_for.md): the declarer vouches the
     // C function is safe to call from any par for iteration.
     bool ispure = false;
-    bool isexport = false;      // A Goose function exposed through a C ABI wrapper.
+    // An extern taking a callback (FastGoose, tools/extern_callbacks.md):
+    // the parser's lowering into a wrapper (cbwrapper) around the C function
+    // (CB_EXTERN) and the stand-ins the wrapper's checked-only parts call;
+    // cbindex numbers a CB_ARG among the callback's parameters.
+    int cbrole = 0;  // CB_EXTERN, CB_ONCE, CB_LOOP or CB_ARG.
+    int cbindex = 0;
+    bool cbwrapper = false;
+    bool isexport = false;     // A Goose function exposed through a C ABI wrapper.
     string cname;               // Its C symbol (the Goose name unless spelled out).
     // The shared library an extern block binds it from by that symbol as
     // the program starts (§7.10); empty for an extern the link resolves.

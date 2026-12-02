@@ -1756,6 +1756,7 @@ struct CodeGen {
     string ExportHeader();
 
     #include "par_for.h"
+    #include "extern_callback.h"
     #include "racy.h"
 
     // Extern-support C and user headers are inputs to this emission, not

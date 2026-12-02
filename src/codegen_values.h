@@ -1801,6 +1801,8 @@ inline bool CodeGen::HasStmts(Node *n) {
 }
 
 inline bool CodeGen::EmitsStmts(Node *n) {
+    // A callback's parameter where C supplies it (extern_callback.h).
+    if (auto c = Is<Call>(n); c && c->spec && c->spec->sf->cbrole == CB_ARG) return false;
     if (Is<Call>(n) || IsCtl(n) || Is<StrLit>(n)) return true;
     auto found = false;
     n->Children([&](Node *c) { found = found || EmitsStmts(c); });
