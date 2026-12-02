@@ -6,3 +6,4 @@ samples/*.pgm
 samples/*.png
 __pycache__
 dist
+OUTBOX/
