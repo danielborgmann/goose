@@ -969,6 +969,14 @@ inline void TypeCheck::RestoreFlow(const FlowState &f) {
     cur.kills = f.kills;
 }
 
+inline TypeCheck::FlowMark TypeCheck::MarkFlow() {
+    return { SaveFlow() };
+}
+
+inline void TypeCheck::RewindFlow(const FlowMark &m) {
+    RestoreFlow(m.flow);
+}
+
 inline TypeCheck::FlowState TypeCheck::JoinFlow(const FlowState &a, const FlowState &b) {
     auto narrow = [&](TypeExpr *an, TypeExpr *bn) {
         return !a.reachable ? bn : !b.reachable ? an : an && bn ? an : nullptr;
@@ -1184,6 +1192,11 @@ inline Val TypeCheck::MergeVals(const Val &a, bool areach, const Val &b, bool br
 // array a whole-array slice of itself, and they point where that says.
 inline Val TypeCheck::JoinBranches(const Val &a, bool areach, const Val &b, bool breach,
                                    Node *at, bool wantvalue, bool onjoin) {
+    if (!areach && !breach) {
+        auto v = b;
+        v.nominal = a.nominal && b.nominal && TypeEq(a.nominal, b.nominal) ? b.nominal : nullptr;
+        return v;
+    }
     if (!areach) return b;
     if (!breach) return a;
     auto elem = [](const Val &x) -> TypeExpr * {
@@ -1305,8 +1318,9 @@ inline Val TypeCheck::TempCopy(Val v) {
     if (!v.type || v.isnull || v.type->kind == TY_REF || v.type->kind == TY_VOID ||
         v.type->kind == TY_FN)
         return v;
+    v.lvalue = false;
+    v.pointee = false;
     if (v.type->kind == TY_SLICE) {
-        v.lvalue = false;
         v.slot = Prov {};
         v.hasslot = false;
         return v;
@@ -1320,7 +1334,6 @@ inline Val TypeCheck::TempCopy(Val v) {
     }
     v.Set(TempRoot(), false);
     v.reached = nullptr;
-    v.lvalue = false;
     v.writable = false;
     return v;
 }
@@ -1476,25 +1489,32 @@ inline Val TypeCheck::CheckIf(IfExpr *x, TypeExpr *expected, bool wantvalue) {
     return onjoin ? v : TempCopy(v);
 }
 
+inline Val TypeCheck::CheckBranchBody(Node *&body, TypeExpr *expected, bool wantvalue, bool onpath,
+                                      bool onjoin) {
+    if (!wantvalue) {
+        CheckStmtExpr(body);
+        return VoidVal();
+    }
+    PathScope ps(*this, onpath ? body : nullptr);
+    JoinPathScope js(*this, onjoin ? body : nullptr);
+    return CheckValue(body, expected, false, CopiesBranch(expected));
+}
+
+inline Val TypeCheck::CheckBlockBody(Block *b, TypeExpr *expected, bool wantvalue, bool onpath,
+                                     bool onjoin) {
+    BlockScope bs(*this, b);
+    CheckStmts(b);
+    return b->tail ? CheckBranchBody(b->tail, expected, wantvalue, onpath, onjoin) : VoidVal();
+}
+
 inline Val TypeCheck::CheckBlockVal(Block *b, TypeExpr *expected, bool wantvalue) {
     auto onpath = argpath == b;
     auto onjoin = joinpath == b;
     PushScope(b->expansionboundary ? SK_EXPANSION : SK_PLAIN);
-    BlockScope bs(*this, b);
-    CheckStmts(b);
-    Val v = VoidVal();
-    if (b->tail) {
-        if (wantvalue) {
-            PathScope ps(*this, onpath ? b->tail : nullptr);
-            JoinPathScope js(*this, onjoin ? b->tail : nullptr);
-            v = CheckValue(b->tail, expected, false, CopiesBranch(expected));
-        } else {
-            CheckStmtExpr(b->tail);
-        }
-    } else if (wantvalue && reachable && expected && expected->kind != TY_VOID) {
+    auto v = CheckBlockBody(b, expected, wantvalue, onpath, onjoin);
+    if (!b->tail && wantvalue && reachable && expected && expected->kind != TY_VOID)
         Error(b, "block used as a value must end in an expression");
-    }
-    if (!reachable) v.type = nullptr;  // Bottom: the block never produces.
+    if (!reachable) Bottom(v);  // The block never produces.
     PopScope();
     CheckBranchRoot(v, CurDepth(), b->tail, "block");
     b->exprtype = v.type ? v.type : ast.voidtype;
@@ -1546,16 +1566,9 @@ inline Val TypeCheck::CheckMatch(MatchExpr *m, TypeExpr *expected, bool wantvalu
         RestoreFlow(entry);
         PushScope(SK_PLAIN);
         if (binder) vars.push_back(binder);
-        Val av;
-        if (wantvalue) {
-            PathScope ps(*this, onpath ? arm.body : nullptr);
-            JoinPathScope js(*this, onjoin ? arm.body : nullptr);
-            av = CheckValue(arm.body, expected, false, CopiesBranch(expected));
-        } else {
-            CheckStmtExpr(arm.body);
-        }
+        auto av = CheckBranchBody(arm.body, expected, wantvalue, onpath, onjoin);
         auto aflow = SaveFlow();
-        if (!reachable) av.type = nullptr;
+        if (!reachable) Bottom(av);
         PopScope();
         CheckBranchRoot(av, CurDepth(), arm.body, "match arm");
         if (first) {
@@ -1819,18 +1832,7 @@ inline Val TypeCheck::CheckEarlyBlock(EarlyBlock *x, TypeExpr *expected, bool wa
         scopes.back().onjoinpath = onjoin;
         scopes.back().inreturn = inreturn;
     }
-    BlockScope bs(*this, x->body);
-    CheckStmts(x->body);
-    Val v = VoidVal();
-    if (x->body->tail) {
-        if (wantvalue) {
-            PathScope ps(*this, onpath ? x->body->tail : nullptr);
-            JoinPathScope js(*this, onjoin ? x->body->tail : nullptr);
-            v = CheckValue(x->body->tail, expected, false, CopiesBranch(expected));
-        } else {
-            CheckStmtExpr(x->body->tail);
-        }
-    }
+    auto v = CheckBlockBody(x->body, expected, wantvalue, onpath, onjoin);
     if (!reachable) v.type = nullptr;
     auto sc = scopes.back();
     PopScope();
@@ -1849,9 +1851,7 @@ inline Val TypeCheck::CheckEarlyBlock(EarlyBlock *x, TypeExpr *expected, bool wa
 // A loop body: its statements, then a tail that is a statement like any
 // other (only a `break` gives a loop a value, §6.5).
 inline void TypeCheck::CheckLoopBody(Block *body) {
-    BlockScope bs(*this, body);
-    CheckStmts(body);
-    if (body->tail) CheckStmtExpr(body->tail);
+    CheckBlockBody(body, nullptr, false, false, false);
 }
 
 // A loop, whatever its header, checked to a fixpoint of what its body
@@ -2110,8 +2110,35 @@ inline void TypeCheck::CheckFor(ForLoop *x) {
     auto readback = IsRefOrSlice(bindtype) && elemtype && (!byref || elemtype->kind == TY_REF);
     if (readback) iterprov.writable = SlotLoadWritable(elemtype, iterprov.writable);
     auto seqprov = iterprov;
+    // The references on the path to a sequence walked in place are loaded
+    // again before every iteration (§6.5), so an optional variable there
+    // must still be narrowed where the body leads back to the head.
+    VarDef *pathopt = nullptr;
+    if (x->iterkind == IK_ARRAY || x->iterkind == IK_SLICE) {
+        auto unwrap = [](Node *n) {
+            auto u = Is<Unary>(n);
+            if (u && u->op == T_BITAND &&
+                (Is<Ident>(u->child) || Is<Dot>(u->child) || Is<Index>(u->child)) &&
+                u->child->exprtype && u->child->exprtype->kind != TY_REF)
+                return u->child;
+            return n;
+        };
+        auto p = unwrap(x->iter);
+        for (;;) {
+            if (auto d = Is<Dot>(p)) p = unwrap(d->obj);
+            else if (auto ix = Is<Index>(p)) p = unwrap(ix->obj);
+            else break;
+        }
+        if (auto id = Is<Ident>(p); id && id->vdef && id->vdef->narrowed &&
+                                    IsOptional(id->vdef->type))
+            pathopt = id->vdef;
+    }
     auto head = SaveFlow();
     auto sc = CheckLoopPasses(x, head, [&] {
+        if (pathopt && !pathopt->narrowed)
+            Error(x->iter, cat("optional value must be narrowed (if/guard/assert) before use: "
+                               "the loop reads ", pathopt->name, " again before every "
+                               "iteration, and its body may rebind it (§6.5)"));
         if (readback) {
             auto slotread = SlotReadable(elemtype);
             auto rb = ReadBackRoot(elemtype, seqprov, seqprov.byteview,
@@ -2316,13 +2343,13 @@ inline void TypeCheck::CheckDefer(Defer *d) {
     auto saved = SaveFlow();
     for (auto &e : saved.locals)
         if (e.var->isvar) e.var->narrowed = nullptr;
-    for (auto g : ast.globals)
-        for (auto v : g->defs)
-            if (v->isvar) v->narrowed = nullptr;
+    for (auto v : narrowedglobals)
+        if (v->isvar) v->narrowed = nullptr;
     PushScope(SK_DEFER, d);
-    deferbodies++;
-    CheckBlockVal(d->body, nullptr, false);
-    deferbodies--;
+    {
+        Saved<int> db(deferbodies, deferbodies + 1);
+        CheckBlockVal(d->body, nullptr, false);
+    }
     PopScope();
     RestoreFlow(saved);
     d->exprtype = ast.voidtype;
@@ -2380,10 +2407,13 @@ inline void TypeCheck::NoteDeferMention(VarDef *v) {
 // A local the function returns by name is built at its result destination
 // (§7.3, NamedResultOf): after `return x` its bytes are the caller's value
 // and its count is recorded, so a body that then grows it would hand the
-// caller a value its count does not describe. The body may not name such a
-// local at all, reads included, which keeps the rule one the reader can
-// apply without the placement analysis. What the body names itself, the
-// function values written in it included, was recorded as it was checked
+// caller a value its count does not describe, and a read after another
+// return moved its value over the local sees the local's old count. The
+// body may not name such a local at all, reads included, which keeps the
+// rule one the reader can apply without the placement analysis, nor any
+// reference, slice or holder that may lead to it anywhere in the function.
+// What the body names itself, the function values written in it included,
+// was recorded as it was checked
 // (NoteDeferMention); what a nested function it calls names, or a named
 // function it passes as a value, is in that callee's record of the
 // variables outside its activation (FnSpec::envreads), which is complete
@@ -2460,14 +2490,41 @@ inline void TypeCheck::CheckDefers() {
                                    "builds at its destination (§7.3): a defer runs after the value "
                                    "is complete (§6.6)");
                     };
+                    // Such a local that v may lead to: where a reference or
+                    // slice variable's binding, or a holder's contents, may
+                    // point, and on through the holders those lie in. A
+                    // binding only grows as the body is checked, so this is
+                    // every place v may point when the defer runs.
+                    auto reached = [&](const VarDef *v) -> const VarDef * {
+                        vector<const VarDef *> work { v };
+                        set<const VarDef *> seen { v };
+                        while (!work.empty()) {
+                            auto x = work.back();
+                            work.pop_back();
+                            for (auto c : x->components)
+                                if (c && seen.insert(c).second) work.push_back(c);
+                            auto &r = x->type && IsRefOrSlice(x->type) ? (const Roots &)x->ref
+                                                                       : x->contents;
+                            for (auto &a : r.alts) {
+                                if (!a.root) continue;
+                                auto owner = a.root->componentowner ? a.root->componentowner
+                                                                    : a.root;
+                                if (isnamed(owner)) return owner;
+                                if (seen.insert(a.root).second) work.push_back(a.root);
+                            }
+                        }
+                        return nullptr;
+                    };
+                    auto check = [&](const VarDef *v, const string &how) {
+                        if (isnamed(v)) Error(d, cat(how, why(v)));
+                        if (auto n = reached(v))
+                            Error(d, cat(how, v->name, ", which may lead to ", why(n)));
+                    };
                     if (auto it = defermentions.find(d); it != defermentions.end())
-                        for (auto v : it->second)
-                            if (isnamed(v)) Error(d, cat("defer body names ", why(v)));
+                        for (auto v : it->second) check(v, "defer body names ");
                     for (auto k : ks)
                         for (auto &r : k->envreads)
-                            if (isnamed(r.var))
-                                Error(d, cat("defer body calls ", k->sf->qname, ", which names ",
-                                             why(r.var)));
+                            check(r.var, cat("defer body calls ", k->sf->qname, ", which names "));
                 });
             }
             RunChildren(n, walk);
@@ -2539,7 +2596,7 @@ inline void TypeCheck::CheckVarDecl(VarDecl *vd, bool global) {
             // An annotated one's binding FitsAt has noted.
             if (global && !ann && !v->isnull)
                 NoteGlobalBinding(d, v->AsRoots(), v->byteview, PointeeOf(t), init->line);
-        } else if (v && HoldsPlainRef(t)) {
+        } else if (v && HoldsPlainRef(t) && !(ClassOf(t) == SC_ROOT && Is<StructLit>(init))) {
             NoteHolderBinding(d, *v, init);
         }
         if (vd->reusable) {
@@ -2892,7 +2949,7 @@ inline void TypeCheck::CheckAssign(Assign *a) {
     }
     if (IsPendingArray(target)) {
         // `var x = []; x = other;` completes x from the assigned array.
-        auto av = DecayRef(CheckV(a->rhs, nullptr));
+        auto av = DecayRef(Probe(a->rhs));
         CompletePending(target, PendingElemFromSeq(av, a), a->line);
     }
     // An uninitialized local's first assignment constructs it; every other

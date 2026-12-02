@@ -441,9 +441,15 @@ inline Val Binary::Check(TypeCheck &tc, TypeExpr *) {
     tc.ForgetCastAlt(this);
     if (op == T_DOTEQ || op == T_DOTNEQ) return tc.CheckRefIdentity(this);
     if (op == T_ANDAND || op == T_OROR) return tc.CheckLogical(this);
+    // An == of an array and a slice checks its operands again, as slices
+    // (CheckBinaryResult): from here, where they may do anything to the flow.
+    TypeCheck::FlowMark entry;
+    auto marked = (op == T_EQ || op == T_NEQ) &&
+                  (TypeCheck::MayAffectFlow(left) || TypeCheck::MayAffectFlow(right));
+    if (marked) entry = tc.MarkFlow();
     auto lv = tc.Operand(left);
     auto rv = tc.Operand(right);
-    return tc.CheckBinaryResult(this, lv, rv);
+    return tc.CheckBinaryResult(this, lv, rv, marked ? &entry : nullptr);
 }
 
 inline Val Dot::Check(TypeCheck &tc, TypeExpr *) {
@@ -526,23 +532,13 @@ inline Val SliceExpr::Check(TypeCheck &tc, TypeExpr *) {
     tc.DerefLValue(lv, obj);
     tc.SliceProvenance(lv, obj);
     TypeExpr *elem;
-    if (lv.type->kind == TY_SLICE) {
-        elem = lv.type->sub;
-        if (tc.ClassOf(elem) != SC_FIXED && (lo || hi))
-            tc.Error(this, "slices of variable-size elements can only be re-sliced "
-                           "whole ([..])");
-    } else if (lv.type->kind == TY_ARRAY) {
-        elem = lv.type->arr->sub;
-        if (tc.ClassOf(elem) != SC_FIXED && (lo || hi))
-            tc.Error(this, "arrays of variable-size elements can only be sliced "
-                           "whole ([..])");
-    } else {
-        tc.Error(this, cat("cannot slice a value of type ", tc.TypeStr(lv.type)));
-    }
-    // A comparison's view reads no link out of what it compares (§4.5).
-    if (lv.intemp && !cmpview) tc.NoRelRefTempRead(obj, lv.type, elem);
+    if (lv.type->kind == TY_SLICE) elem = lv.type->sub;
+    else if (lv.type->kind == TY_ARRAY) elem = lv.type->arr->sub;
+    else tc.Error(this, cat("cannot slice a value of type ", tc.TypeStr(lv.type)));
+    if (lv.intemp) tc.NoRelRefTempRead(obj, lv.type, elem);
     if (lo) tc.CheckIntAny(lo);
     if (hi) tc.CheckIntAny(hi);
+    if (lo && tc.ClassOf(elem) != SC_FIXED) tc.CheckCursorBound(this, lv.type);
     Val v;
     v.type = tc.ast.SliceOf(elem, line);
     v.SetProv(lv);

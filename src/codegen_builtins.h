@@ -1007,7 +1007,7 @@ inline string CodeGen::SliceLen(Node *n, TypeExpr *elem, Line ln, const char *er
 // string literal a range_index or check_length was given in its place.
 inline string CodeGen::FailCall(const char *error, Node *msg, Line ln) {
     if (auto s = msg ? Is<StrLit>(msg) : nullptr)
-        return cat("gs_abort_msg((const uint8_t *)", CStr(s->val), ", ", s->val.size(), ", ",
+        return cat("gs_abort_msg(", StrRaw(s->val), ", ", s->val.size(), ", ",
                    LocArgs(ln), ")");
     return cat("gs_abort(", error, ", ", LocArgs(ln), ")");
 }
@@ -1310,7 +1310,7 @@ inline void CodeGen::EmitThreadThunk(FnSpec *sp, int64_t stacks) {
     if (ki.needssp) args.push_back("0");
     // A worker has no caller: its function's failures report its declaration.
     if (ki.located) args.push_back(CallerLoc(sp->sf->line));
-    Append(b, "    gs_gl = calloc(1, sizeof(gs_globals_t));\n"
+    Append(b, "    gs_gl = gs_aligned_calloc(sizeof(gs_globals_t));\n"
               "    if (!gs_gl) gs_panic(\"out of memory copying globals\");\n");
     for (auto d : ThreadGlobals(sp)) {
         auto gn = gnames[d];

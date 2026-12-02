@@ -104,9 +104,12 @@ run has TinyCC compile the C on such a thread as well (`CompileJit` in
 `jit.h`), since TinyCC's parser recurses as deep as the C nests, and starts
 the program back on the main thread (`RunJit`), because macOS only lets a
 window be created on the main thread. On Windows and macOS the link also
-reserves 64 MB for the main thread's stack (`CMakeLists.txt`). On Linux the
-main thread has the stack limit the process started with (`ulimit -s`),
-which nothing in the executable sets.
+reserves 64 MB for the main thread's stack (`CMakeLists.txt`). On Linux
+nothing in the link sets it. An executable—goose, or a program `goose build`
+writes—raises the soft RLIMIT_STACK to that same 64 MB at process start
+(`gs_raise_main_stack`), when the hard limit allows it and the limit is not
+already higher, and the runtime reads the overflow guard's stack bounds after
+that. A C host using a `--shared` library does not raise its limit.
 
 **Verbs** (`Main` in `main.cpp`):
 
@@ -2449,8 +2452,9 @@ where its name occurs:
   condition, a `match` scrutinee, and a `for` sequence; an else-if has its own
   path for this purpose.
 
-A `for` binding is always live. `MentionsName` follows calls of nested
-functions by name into their bodies. The body of a function value being
+A `for` binding is always live. `MentionsName` follows nested functions by
+name into their bodies, where they are called and where they are passed as a
+static function argument. The body of a function value being
 checked (an `isfunval` frame's own block) counts as a whole for a variable
 declared outside it, since the function running it may call it again. Only
 what is checked in the variable's own frame, or in a frame lexically nested
@@ -3673,15 +3677,16 @@ element that is itself a self-relative reference), and a `resize` fill
 value, literal or not, which is built once and copied into every slot
 added. Varint-width relative references are construction-only.
 
-`NoRelRefTempRead` closes the other way out of a root. A value that is not
-storage and is materialized in a temporary (`TempContents`: a popped
-element, or a control construct's value, which copies its branch's value)
-may be a copy. Unless such a value is `BuiltWhereReceived`, a field or
-element holding self-relative references may not be read out of it
-(`Dot::Check`, `CheckLValue`). Nor may the value be sliced (except as the
-view `==` compares), iterated, bound by a `match` reference binder or
-rendered by `print`/`str`/`format` (`CheckPrintable`). The check is made
-where a path leaves the value itself, so a scalar field of a popped
+`NoRelRefTempRead` checks reads of self-relative links from temporaries.
+A popped element or a control construct's result can hold a copy. Reading
+a link there would measure its offset from the copy's address. The check
+applies to field and element reads (`Dot::Check`, `CheckLValue`), slicing,
+iteration, `match` reference binders, and rendering (`CheckPrintable`).
+It also applies to both operands of `==` and `!=`, including the implicit
+whole slice used to compare different array kinds. A comparison can view
+an array literal built in place. It can also read the first result of
+`from_bytes`, whose links were verified within the decoded array. Copy
+destinations still go through `NoRelRefCopy`. A scalar field of a popped
 element reads as usual.
 
 A value is never relative (`FitsAt` refuses a relative value anywhere but
@@ -4081,7 +4086,12 @@ presence of aliases (`Snapshot`, `IndexLoc`, `GenSlice`, `Assign::CgStmt`,
   to the elements the path now leads to, at the next index, as the re-read
   length does (`ForLoop::CgStmt`). A sequential cursor walks there from
   the start of those elements, and the start of elements behind a varint
-  length prefix is computed again.
+  length prefix is computed again. A slice of the sequence from the loop's
+  index binder starts at the cursor: `CodeGen::cursors` maps the binder to
+  the cursor's C name for `GenSlice`. The checker allows such a lower bound
+  only in the loop's own body and only over the same path, which the body
+  cannot re-point (`TypeCheck::CheckCursorBound`, spec §3.10), so the
+  cursor is at that element whenever the slice is made.
 * print, str and format render a value where it lies, around its format
   overloads (§3.7). An array's count and elements are read once, when its
   rendering begins. A struct, variant or enum reached through a reference
@@ -5372,10 +5382,13 @@ hidden argument, and a call in `v.append(f())`, or in `v.push(f())` for a
 variable-size element, builds directly at `v`'s top (`EmitPush`,
 `EmitAppend`). Element-run results (§7.3) exist for variable *array*
 results: `EnsureEr` compiles a second, `_er` twin of the callee that emits
-raw elements plus a count, so that `v.append(f())` is contiguous. A callee
-without a twin (a builtin, a dispatch, a `return from` target) delivers the
-value form, and the receiver slides the length prefix out with one
-`memmove` (`EmitSlidePrefix`). A `T[]` result that ends up in a slot of
+raw elements plus a count, so that `v.append(f())` is contiguous. The twin
+builds a resizable named result in the run itself (`DetectNrvo`), and copies
+a variable-array one into it on return. A callee without a twin (a builtin,
+a dispatch, a `return from` target, or one whose named variable array holds
+self-relative references, which a copy cannot take) delivers the value form,
+and the receiver slides the length prefix out with one `memmove`
+(`EmitSlidePrefix`); an inlined body does the same for such a named result. A `T[]` result that ends up in a slot of
 another length storage is re-prefixed afterwards (`EmitReprefix`). A
 runtime-capacity limited result (`T[..]`) has no run form: `EmitAppend`
 builds its image on the destination stack, then compacts its live elements
@@ -5559,6 +5572,26 @@ scope's top on entry, and the stack's top and a frame object's tail base
 follow the value. That entry top is declared where the scope begins, once
 an exit needs it (`ScopeTop0`, `DstTop0`). An exit at statement level emits
 nothing more.
+
+**Abandoned whole assignments** (`Abandoning`, `EmitAbandons`). A whole
+assignment of a resizable puts its stack's top back at the array's base and
+builds the new contents there (§4.4). An exit taken while they are built
+leaves the array empty. While the right-hand side is emitted, the assignment
+registers the array's stack, base and count with the innermost scope
+(`CScope::abandons`), and an exit leaving that scope (`EmitExitRestores`:
+a `return`, `break`, `continue`, a return leaving an inlined body, and a
+propagating `return from`) puts the top back at the base and the count at 0,
+before any defer runs. The normal path emits nothing. The top cannot go back
+where a value was built after the array's partial contents on its stack: the
+exit's own value, or a `return from` value in flight. The array then lies in
+a destination the exit hands that value, a named result say, which the value
+leaves behind (§7.3), so it is left as it is. The stacks such a value may be
+on are the one the exit's value was landed on and, where the exit leaves the
+function, its destinations and the channels of the `return from` targets a
+propagation may be headed for (`gs_fdst_*`). The array's stack is compared
+with each, at run time where it is a reference's; two of the function's own
+stacks are told apart by their index, and none is a destination or a
+channel.
 
 ### 6.6 Calls, dispatch, function values, `return from`
 
@@ -6668,6 +6701,9 @@ with a worker's data stacks. A fault from 64 KB below the thread's stack up
 to its top counts as that stack overflowing. The bounds of the stack are
 read as the thread starts (`pthread_getattr_np` on Linux,
 `pthread_get_stackaddr_np` and `pthread_get_stacksize_np` on macOS).
+For an executable, Linux's main-thread soft limit has already been raised
+to 64 MB, so those bounds are that limit rather than the 8 MB a process often
+starts with. A C host using a `--shared` library keeps its original limit.
 Elsewhere there is no way to read them, and the overflow is not reported.
 For a fault of neither kind, the runtime reinstates the handler it replaced
 and lets the fault recur under that handler, which gives the default action
@@ -7044,7 +7080,9 @@ an array of them, syncs every cached stack.
   A multi-name receive (`let a, b = f(); return a;`) copies.
 * `v.append(f())` for a `T[]`-returning `f` compiles a second copy of `f` in
   element-run form; a builtin or dispatch result there costs one `memmove`
-  of the elements over the prefix. A `T[..]` result is built on a temporary
+  of the elements over the prefix. So does a named `T[]` result whose
+  elements hold self-relative references; one of another `T[]` costs a copy
+  of its elements at the return, and a resizable named result costs nothing. A `T[..]` result is built on a temporary
   and costs one copy of its elements.
 * A fixed-size element pushed into an array is evaluated first and stored
   after, so `v.push(f(v))` may grow `v` inside `f`. A variable-size element,

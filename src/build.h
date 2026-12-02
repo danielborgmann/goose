@@ -56,12 +56,12 @@ struct Builder {
     FILE *msgs;
 
     // The compile flags of both styles: optimization, or debug information
-    // and none of it, then GOOSE_CFLAGS. Defines go into the C itself
-    // (main.cpp), never here.
+    // and none of it, then the toolchain's own cflags and GOOSE_CFLAGS. Defines go into the C
+    // itself (main.cpp), never here.
     vector<string> CFlags() const {
         vector<string> f;
         if (tc.style == "msvc") {
-            f.push_back("/nologo");
+            f = { "/nologo" };
             if (opts.debug) f.push_back("/Od"), f.push_back("/Zi");
             else f.push_back("/O2");
         } else if (opts.debug) {
@@ -69,6 +69,7 @@ struct Builder {
         } else {
             f = { "-O2" };
         }
+        for (auto &c : tc.cflags) f.push_back(c);
         for (auto &x : ExtraCFlags()) f.push_back(x);
         return f;
     }
@@ -150,7 +151,7 @@ struct Builder {
             argv.push_back("/nologo");
             argv.push_back("/LD");
             argv.push_back(cat("/Fe:", out));
-            argv.push_back(cat("/Fo:", builddir, "\\"));
+            argv.push_back(cat("/Fo:", builddir, "/"));
             for (auto &o : objects) argv.push_back(o);
             for (auto &l : libs) argv.push_back(l);
         } else {
@@ -175,9 +176,10 @@ struct Builder {
         for (auto &f : CFlags()) argv.push_back(f);
         if (tc.style == "msvc") {
             if (opts.shared) argv.push_back("/LD");
+            else argv.push_back("/F67108864");
             argv.push_back(cat("/Fe:", exe));
-            argv.push_back(cat("/Fo:", builddir, "\\"));
-            if (opts.debug) argv.push_back(cat("/Fd:", builddir, "\\", PathStem(exe), ".pdb"));
+            argv.push_back(cat("/Fo:", builddir, "/"));
+            if (opts.debug) argv.push_back(cat("/Fd:", builddir, "/", PathStem(exe), ".pdb"));
             argv.push_back(src);
             for (auto &o : objects) argv.push_back(o);
             for (auto &r : rsps) argv.push_back(cat("@", r));
@@ -189,6 +191,15 @@ struct Builder {
                     argv.push_back("-fPIC");
                 #endif
                 argv.push_back("-shared");
+            } else {
+                #ifdef _WIN32
+                    auto r = opts.dryrun ? ProcessResult {} : RunProcess({ tc.cc, "-dumpmachine" });
+                    argv.push_back(r.output.find("msvc") != string::npos
+                                       ? "-Wl,/STACK:67108864"
+                                       : "-Wl,--stack,67108864");
+                #elif defined(__APPLE__)
+                    argv.push_back("-Wl,-stack_size,0x4000000");
+                #endif
             }
             argv.push_back(src);
             for (auto &o : objects) argv.push_back(o);

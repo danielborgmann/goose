@@ -315,7 +315,7 @@ struct TypeExpr {
     // A use of a type alias (resolve.h): a copy of the alias's type, whose
     // sizes name what they name where the alias is declared, at top level,
     // whatever scope the use is in (TypeCheck::ConstNamesIn).
-    bool aliasuse = false;
+    SAlias *aliasuse = nullptr;
     // On a TY_INT: an index or bound type (TypeIndex). Outside the union,
     // since intstorage is the member a TY_INT uses.
     TypeIndex *ix = nullptr;
@@ -694,6 +694,12 @@ struct Prov : Roots {
 enum ConstKind { CK_NONE, CK_INT, CK_FLT };
 struct Val : Prov {
     TypeExpr *type = nullptr;
+    // A construct none of whose branches produces (type null, the bottom a
+    // join passes over): the type their values have where they all agree,
+    // which a not returning call's has (§7.3). It is the construct's type
+    // where nothing joins it with a value that is produced
+    // (TypeCheck::VoidIfBottom).
+    TypeExpr *nominal = nullptr;
     ConstKind ck = CK_NONE;
     int64_t ival = 0;
     bool uns = false;            // CK_INT: ival's bits are a u64 above i64.max.
@@ -1048,6 +1054,7 @@ NODE(Unary)
     bool synth = false;         // A `&` the checker inserted (§4.1), not written by the user.
     bool litfloat = false;      // Filled by typecheck: its value is a Val::litfloat.
     bool flexint = false;       // Filled by typecheck: its value is a Val::flexint.
+    bool writes = true;         // False for a read-only synthesized AutoRef.
     Unary(Line l, TType _op, Node *_child) : Node(l, NKind), op(_op), child(_child) {}
 NODE_END
 
