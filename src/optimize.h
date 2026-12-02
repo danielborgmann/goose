@@ -1511,12 +1511,16 @@ inline Node *IfExpr::Opt(Optimizer &o) {
             o.folded++;
             return o.Opt(taken);
         }
+        // An if that stays is emitted whole: its other branch is optimized
+        // too, since a constant propagated into it may leave a variable
+        // there undeclared.
         if (!b->val) {
             elseb = o.Opt(elseb);
             if (auto v = o.RestoreType(elseb, exprtype)) {
                 o.folded++;
                 return v;
             }
+            o.OptBlock(thenb);
             return this;
         }
         o.OptBlock(thenb);
@@ -1525,6 +1529,7 @@ inline Node *IfExpr::Opt(Optimizer &o) {
                 o.folded++;
                 return v;
             }
+        if (elseb) elseb = o.Opt(elseb);
         return this;
     }
     // A branch that leaves where the other goes on is cold: the else of a
