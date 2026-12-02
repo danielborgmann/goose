@@ -383,6 +383,7 @@ struct TypeCheck {
         vector<string_view> callees;    // Every member call's name, sorted.
         vector<SFunction *> fns;        // Every nested function declared.
         int8_t escapes = -1;            // EscapingContinue, once asked: 0 or 1.
+        int8_t breaks = -1;             // EscapingBreak, once asked: 0 or 1.
     };
     deque<NameUnit> nameunits;
     vector<uint32_t> freenameunits;
@@ -396,8 +397,12 @@ struct TypeCheck {
     NameUnit &NameUnitOf(Node *n);
     bool UnitMentions(Node *n, string_view name, uint64_t bit, set<SFunction *> &seen);
     bool LocalFnMentions(string_view fname, string_view name, uint64_t bit, set<SFunction *> &seen);
+    const vector<SFunction *> &LocalFnCands();
+    vector<SFunction *> localcands;   // LocalFnCands, while localcandsok.
+    bool localcandsok = false;
     bool MentionsNameFast(Node *n, string_view name, uint64_t bit, set<SFunction *> &seen);
     bool UnitEscapingContinue(Node *n);
+    bool UnitEscapingBreak(Node *n);
     bool UsedAfter(VarDef *v);
 
     // The node being checked and every node it is nested in, innermost last,

@@ -3416,25 +3416,43 @@ inline bool TypeCheck::UnitMentions(Node *n, string_view name, uint64_t bit,
     for (auto sf : u.fns)
         if (sf->body && seen.insert(sf).second && MentionsNameFast(sf->body, name, bit, seen))
             return true;
-    for (auto &names : { &u.names, &u.callees })
-        for (auto fname : *names)
-            if (!fname.empty() && LocalFnMentions(fname, name, bit, seen)) return true;
+    for (auto sf : LocalFnCands()) {
+        auto named = std::binary_search(u.names.begin(), u.names.end(), sf->name) ||
+                     std::binary_search(u.callees.begin(), u.callees.end(), sf->name);
+        if (named && sf->body && seen.insert(sf).second &&
+            MentionsNameFast(sf->body, name, bit, seen))
+            return true;
+    }
     return false;
+}
+
+// The local functions MentionsName looks a name up among: localfns, the
+// nested functions of the open blocks and those of the outer functions.
+// Made once per UsedAfter, which changes none of them.
+inline const vector<SFunction *> &TypeCheck::LocalFnCands() {
+    if (localcandsok) return localcands;
+    localcands.clear();
+    for (auto &[si, sf] : localfns) localcands.push_back(sf);
+    for (auto &bp : blockpos)
+        for (auto st : bp.block->stmts)
+            if (auto fd = Is<FnDecl>(st)) localcands.push_back(fd->sf);
+    ForOuterFns((int)frames.size() - 1, [&](const OuterFn &o) {
+        localcands.push_back(o.sf);
+        return false;
+    });
+    localcandsok = true;
+    return localcands;
 }
 
 // MentionsName's local functions named fname: whether the body of one names
 // `name`, by MentionsNameFast.
 inline bool TypeCheck::LocalFnMentions(string_view fname, string_view name, uint64_t bit,
                                        set<SFunction *> &seen) {
-    auto check = [&](SFunction *sf) {
-        return sf->name == fname && sf->body && seen.insert(sf).second &&
-               MentionsNameFast(sf->body, name, bit, seen);
-    };
-    for (auto &[si, sf] : localfns) if (check(sf)) return true;
-    for (auto &bp : blockpos)
-        for (auto st : bp.block->stmts)
-            if (auto fd = Is<FnDecl>(st); fd && check(fd->sf)) return true;
-    return ForOuterFns((int)frames.size() - 1, [&](const OuterFn &o) { return check(o.sf); });
+    for (auto sf : LocalFnCands())
+        if (sf->name == fname && sf->body && seen.insert(sf).second &&
+            MentionsNameFast(sf->body, name, bit, seen))
+            return true;
+    return false;
 }
 
 // MentionsName, reading summaries where the tree is settled: of a block that
@@ -3493,6 +3511,20 @@ static bool EscapingBreak(Node *n) {
     auto hit = false;
     n->Children([&](Node *ch) { hit = hit || (ch != body && EscapingBreak(ch)); });
     return hit;
+}
+
+// EscapingBreak of a statement of an open block after the one it is at, kept
+// in its summary as UnitEscapingContinue's answer is.
+inline bool TypeCheck::UnitEscapingBreak(Node *n) {
+    if (!n) return false;
+    auto &u = NameUnitOf(n);
+    if (u.breaks < 0) u.breaks = EscapingBreak(n);
+    if (verifynameunits && (u.breaks != 0) != EscapingBreak(n)) {
+        fprintf(stderr, "GOOSE_VERIFY_NAMEUNITS: break summary differs at line %d\n",
+                (int)n->line.line);
+        abort();
+    }
+    return u.breaks != 0;
 }
 
 // Whether the rest of the statement being checked (LaterOperands) may take a
@@ -3565,6 +3597,7 @@ inline bool TypeCheck::UsedAfter(VarDef *v) {
     // their owner conservatively keeps the component's stored views live.
     if (v->componentowner && v->type) v = v->componentowner;
     set<SFunction *> seen, seenplain;
+    localcandsok = false;
     auto vframe = FrameOfScope(Depth(v) - 1);
     auto bit = 1ull << (std::hash<string_view> {}(v->name) & 63);
     // `settled` is a statement of an open block after the one it is at, or
@@ -3623,7 +3656,7 @@ inline bool TypeCheck::UsedAfter(VarDef *v) {
                           : Is<Break>(s) ? FindBreakScope(false)
                                          : -1;
                 if (to < 0) {
-                    if (EscapingBreak(s)) {
+                    if (UnitEscapingBreak(s)) {
                         auto bto = FindBreakScope(false);
                         mincut = bto < 0 ? -1 : max(mincut, bto);
                     }
